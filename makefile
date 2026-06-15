@@ -1,4 +1,4 @@
-TARGET := flute
+TARGET := crow 
 
 BUILD_DIR := ./build
 SRC_DIR := ./src
