@@ -193,8 +193,8 @@ int main(int argc, char **argv) {
           gb_insert(&state.gap_buff, '\n');
           state.c_row++;
           state.c_col = 0;
-          last_line = gb_get_last_line(&state.gap_buff);
-          eol = gb_get_eol(&state.gap_buff, state.c_row);
+          last_line++;
+          eol = 1;
 
           next_mode = INSERT;
           printf("\e[5 q");
@@ -205,10 +205,10 @@ int main(int argc, char **argv) {
           break;
 
         case 'j':
-          if (state.c_row < last_line - 1) {
+          if (state.c_row + 1 < last_line) {
             state.c_row++;
             eol = gb_get_eol(&state.gap_buff, state.c_row);
-            state.c_col = (state.c_col > eol - 1) ? eol - 1 : state.c_col;
+            state.c_col = (state.c_col + 1 > eol) ? eol - 1 : state.c_col;
           }
 
           break;
@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
           if (state.c_row > 0) {
             state.c_row--;
             eol = gb_get_eol(&state.gap_buff, state.c_row);
-            state.c_col = (state.c_col > eol - 1) ? eol - 1 : state.c_col;
+            state.c_col = (state.c_col + 1 > eol) ? eol - 1 : state.c_col;
           }
 
           break;
@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
           break;
 
         case 'l':
-          if (state.c_col < eol - 1)
+          if (state.c_col + 1 < eol)
             state.c_col++;
           break;
         }
@@ -248,9 +248,10 @@ int main(int argc, char **argv) {
         case 0x08:
           if (gb_delete(&state.gap_buff) == '\n') {
             state.c_row--;
+            eol = gb_get_eol(&state.gap_buff, state.c_row);
             last_line = gb_get_last_line(&state.gap_buff);
           }
-          state.c_col--;
+          state.c_col = state.c_col > 0 ? state.c_col - 1 : eol;
           break;
 
         case '\n':
