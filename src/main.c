@@ -1,3 +1,4 @@
+#include "file_handler.h"
 #include "gap_buffer.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -19,32 +20,18 @@ typedef struct {
 
   size_t c_row, c_col;
 
-  FILE *fp;
-  size_t fsize;
-
   gap_buffer_t gap_buff;
-  size_t *line_lens;
 
   struct termios old;
 } state_t;
 
-int init_state(state_t *state, char *file_path) {
+int init_state(state_t *state, file_ctx_t *f_ctx, char *file_path) {
   state->mode = NORMAL;
 
   // open file and init buffer
-  state->fp = fopen(file_path, "r+");
-  if (!state->fp) {
-    return -1;
-  }
+  file_open(f_ctx, file_path);
 
-  long pos;
-  if (fseek(state->fp, 0, SEEK_END) < 0 || (pos = ftell(state->fp)) < 0) {
-    return -1;
-  }
-  state->fsize = pos;
-  rewind(state->fp);
-
-  if (gb_init(&state->gap_buff, state->fsize, INITIAL_GAP_SIZE) < 0)
+  if (gb_init(&state->gap_buff, f_ctx->fsize, INITIAL_GAP_SIZE) < 0)
     return -1;
 
   // prep terminal
@@ -65,41 +52,12 @@ int init_state(state_t *state, char *file_path) {
   return 0;
 }
 
-int deinit_state(state_t *state) {
+int deinit_state(state_t *state, file_ctx_t *f_ctx) {
   if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &state->old) < 0)
     return -1;
 
   gb_clean(&state->gap_buff);
-  fclose(state->fp);
-  return 0;
-}
-
-int read_file(state_t *state) {
-  if (fread(&state->gap_buff.buff[INITIAL_GAP_SIZE], 1, state->fsize,
-            state->fp) < 1) {
-    if (ferror(state->fp))
-      return -1;
-  }
-
-  return 0;
-}
-
-int write_file(state_t *state) {
-  rewind(state->fp);
-
-  ftruncate(fileno(state->fp), 0);
-
-  size_t gap_start = state->gap_buff.gap_start;
-  size_t gap_size = state->gap_buff.gap_size;
-  size_t text_size = state->gap_buff.text_size;
-
-  if (fwrite(state->gap_buff.buff, 1, gap_start, state->fp) < gap_start)
-    return -1;
-
-  if (fwrite(&state->gap_buff.buff[gap_start + gap_size], 1,
-             text_size - gap_start, state->fp) < text_size - gap_start)
-    return -1;
-
+  fclose(f_ctx->fp);
   return 0;
 }
 
@@ -155,10 +113,13 @@ int main(int argc, char **argv) {
 
   // setup terminal
   state_t state = {0};
-  init_state(&state, file_path);
+  file_ctx_t f_ctx = {0};
 
-  if (read_file(&state) < 0)
+  init_state(&state, &f_ctx, file_path);
+
+  if (file_read(&f_ctx, &state.gap_buff.buff[state.gap_buff.gap_size]) < 0)
     goto err_return;
+
   size_t eol = gb_get_eol(&state.gap_buff, 0);
   size_t last_line = gb_get_last_line(&state.gap_buff);
 
@@ -271,7 +232,7 @@ int main(int argc, char **argv) {
         switch (c) {
 
         case 'w':
-          if (write_file(&state) < 0)
+          if (file_write(&f_ctx, state.gap_buff.buff, state.gap_buff.text_size) < 0)
             goto err_return;
           break;
 
@@ -292,11 +253,11 @@ int main(int argc, char **argv) {
     }
   }
 
-  deinit_state(&state);
+  deinit_state(&state, &f_ctx);
   return 0;
 
 err_return:
-  deinit_state(&state);
+  deinit_state(&state, &f_ctx);
   perror("crow");
   return -1;
 }
