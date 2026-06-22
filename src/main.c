@@ -1,9 +1,12 @@
+#include "display.h"
 #include "file_handler.h"
 #include "gap_buffer.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/termios.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -61,48 +64,6 @@ int deinit_state(state_t *state, file_ctx_t *f_ctx) {
   return 0;
 }
 
-int display_contents(state_t *state) {
-  printf("\033[H\033[J"); // clear
-
-  gap_buffer_t *gb = &state->gap_buff;
-
-  size_t line = 0;
-
-  for (size_t i = 0; i < gb->gap_start; i++) {
-    if (gb->buff[i] == '\n') {
-      putchar('\r');
-    }
-    putchar(gb->buff[i]);
-  }
-
-  for (size_t i = 0; i < gb->text_size - gb->gap_start; i++) {
-    if (gb->buff[gb->gap_start + gb->gap_size + i] == '\n') {
-      putchar('\r');
-    }
-    putchar(gb->buff[gb->gap_start + gb->gap_size + i]);
-  }
-
-  switch (state->mode) {
-
-  case INSERT:
-    printf("Mode: INSERT\r\n");
-    break;
-
-  case NORMAL:
-    printf("Mode: NORMAL\r\n");
-    break;
-
-  case COMMAND:
-    printf("Mode: COMMAND\r\n");
-    break;
-  }
-
-  printf("\033[%ld;%ldH", state->c_row + 1, state->c_col + 1);
-
-  fflush(stdout);
-  return 0;
-}
-
 int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(stderr, "usage: crow <path_to_file>\n");
@@ -111,9 +72,18 @@ int main(int argc, char **argv) {
 
   char *file_path = argv[1];
 
+  struct winsize ws;
+
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1) {
+    goto err_return;
+  }
+
   // setup terminal
   state_t state = {0};
   file_ctx_t f_ctx = {0};
+  viewport_t vp = {0};
+  vp.first_row = 0;
+  vp.screen_rows = ws.ws_row - 2;
 
   init_state(&state, &f_ctx, file_path);
 
@@ -125,9 +95,8 @@ int main(int argc, char **argv) {
 
   int run = 1;
   while (run) {
-    if (display_contents(&state) < 0) {
-      goto err_return;
-    }
+    display_content(&vp, &state.gap_buff, state.c_row - vp.first_row,
+                    state.c_col);
 
     char c;
     if (read(STDIN_FILENO, &c, 1) == 1) {
@@ -155,7 +124,7 @@ int main(int argc, char **argv) {
           state.c_row++;
           state.c_col = 0;
           last_line++;
-          eol = 1;
+          eol = 0;
 
           next_mode = INSERT;
           printf("\e[5 q");
@@ -169,16 +138,26 @@ int main(int argc, char **argv) {
           if (state.c_row + 1 < last_line) {
             state.c_row++;
             eol = gb_get_eol(&state.gap_buff, state.c_row);
-            state.c_col = (state.c_col + 1 > eol) ? eol - 1 : state.c_col;
+            state.c_col =
+                (eol == 0) ? 0 : (state.c_col >= eol ? eol - 1 : state.c_col);
+          }
+
+          if (state.c_row == vp.screen_rows + vp.first_row) {
+            display_scroll_down(&vp);
           }
 
           break;
 
         case 'k':
-          if (state.c_row > 0) {
+          if (state.c_row <= vp.first_row) {
+            display_scroll_up(&vp);
+          }
+
+          if (state.c_row > vp.first_row) {
             state.c_row--;
             eol = gb_get_eol(&state.gap_buff, state.c_row);
-            state.c_col = (state.c_col + 1 > eol) ? eol - 1 : state.c_col;
+            state.c_col =
+                (eol == 0) ? 0 : (state.c_col >= eol ? eol - 1 : state.c_col);
           }
 
           break;
@@ -202,6 +181,9 @@ int main(int argc, char **argv) {
         case 0x1b:
           printf("\e[0 q");
           eol = gb_get_eol(&state.gap_buff, state.c_row);
+          state.c_col =
+              (eol == 0) ? 0 : (state.c_col >= eol ? eol - 1 : state.c_col);
+
           next_mode = NORMAL;
           break;
 
@@ -209,9 +191,9 @@ int main(int argc, char **argv) {
         case 0x08:
           if (gb_delete(&state.gap_buff) == '\n') {
             state.c_row--;
-            eol = gb_get_eol(&state.gap_buff, state.c_row);
             last_line = gb_get_last_line(&state.gap_buff);
           }
+          eol = gb_get_eol(&state.gap_buff, state.c_row);
           state.c_col = state.c_col > 0 ? state.c_col - 1 : eol;
           break;
 
@@ -233,7 +215,9 @@ int main(int argc, char **argv) {
         switch (c) {
 
         case 'w':
-          if (file_write(&f_ctx, state.gap_buff.buff, state.gap_buff.text_size) < 0)
+          gb_gap_goto(&state.gap_buff, 0, 0);
+          if (file_write(&f_ctx, state.gap_buff.buff + state.gap_buff.gap_size,
+                         state.gap_buff.text_size) < 0)
             goto err_return;
           break;
 
