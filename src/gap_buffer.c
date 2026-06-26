@@ -47,10 +47,10 @@ int gb_insert(gap_buffer_t *gb, char c) {
     size_t old_gap_size = gb->gap_size;
     gb->gap_size = gb->buff_size - gb->text_size;
 
-    for (int i = 0; i < gb->gap_start; i++) {
+    for (size_t i = 0; i < gb->gap_start; i++) {
       new_buff[i] = gb->buff[i];
     }
-    for (int i = 0; i < gb->text_size - gb->gap_start; i++) {
+    for (size_t i = 0; i < gb->text_size - gb->gap_start; i++) {
       new_buff[gb->gap_start + gb->gap_size + i] =
           gb->buff[gb->gap_start + old_gap_size + i];
     }
@@ -116,7 +116,7 @@ size_t gb_get_eol(gap_buffer_t *gb, size_t row) {
     }
   }
 
-  return 0;
+  return col;
 }
 
 size_t gb_get_last_line(gap_buffer_t *gb) {

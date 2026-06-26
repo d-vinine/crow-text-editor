@@ -12,7 +12,7 @@
 
 #define INITIAL_GAP_SIZE 20
 
-typedef enum {
+typedef enum { 
   NORMAL,
   INSERT,
   COMMAND,
@@ -24,15 +24,15 @@ typedef struct {
   size_t c_row, c_col;
 
   gap_buffer_t gap_buff;
-
-  struct termios old;
 } state_t;
 
-int init_state(state_t *state, file_ctx_t *f_ctx, char *file_path) {
+int init_state(state_t *state, file_ctx_t *f_ctx, struct termios *old,
+               char *file_path) {
   state->mode = NORMAL;
 
   // open file and init buffer
-  file_open(f_ctx, file_path);
+  if (file_open(f_ctx, file_path) < 0)
+    return -1;
 
   if (gb_init(&state->gap_buff, f_ctx->fsize, INITIAL_GAP_SIZE) < 0)
     return -1;
@@ -40,10 +40,10 @@ int init_state(state_t *state, file_ctx_t *f_ctx, char *file_path) {
   // prep terminal
   struct termios raw;
 
-  if (tcgetattr(STDIN_FILENO, &state->old) < 0)
+  if (tcgetattr(STDIN_FILENO, old) < 0)
     return -1;
 
-  raw = state->old;
+  raw = *old;
 
   raw.c_lflag &= ~(ICANON | ECHO);
   raw.c_cc[VTIME] = 0;
@@ -55,8 +55,8 @@ int init_state(state_t *state, file_ctx_t *f_ctx, char *file_path) {
   return 0;
 }
 
-int deinit_state(state_t *state, file_ctx_t *f_ctx) {
-  if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &state->old) < 0)
+int deinit_state(state_t *state, file_ctx_t *f_ctx, struct termios *old) {
+  if (tcsetattr(STDIN_FILENO, TCSAFLUSH, old) < 0)
     return -1;
 
   gb_clean(&state->gap_buff);
@@ -82,10 +82,12 @@ int main(int argc, char **argv) {
   state_t state = {0};
   file_ctx_t f_ctx = {0};
   viewport_t vp = {0};
+  struct termios old;
   vp.first_row = 0;
-  vp.screen_rows = ws.ws_row - 2;
+  vp.screen_rows = ws.ws_row - 1;
 
-  init_state(&state, &f_ctx, file_path);
+  if (init_state(&state, &f_ctx, &old, file_path) < 0)
+    goto err_return;
 
   if (file_read(&f_ctx, &state.gap_buff.buff[state.gap_buff.gap_size]) < 0)
     goto err_return;
@@ -93,11 +95,10 @@ int main(int argc, char **argv) {
   size_t eol = gb_get_eol(&state.gap_buff, 0);
   size_t last_line = gb_get_last_line(&state.gap_buff);
 
+  display_content(&vp, &state.gap_buff, "NORMAL");
+  display_cursor(&vp, state.c_row, state.c_col);
   int run = 1;
   while (run) {
-    display_content(&vp, &state.gap_buff, state.c_row - vp.first_row,
-                    state.c_col);
-
     char c;
     if (read(STDIN_FILENO, &c, 1) == 1) {
       editor_mode_t next_mode = state.mode;
@@ -112,8 +113,22 @@ int main(int argc, char **argv) {
           next_mode = INSERT;
           break;
 
+        case 'I':
+          state.c_col = 0;
+          gb_gap_goto(&state.gap_buff, state.c_row, state.c_col);
+          printf("\e[5 q");
+          next_mode = INSERT;
+          break;
+
         case 'a':
           gb_gap_goto(&state.gap_buff, state.c_row, ++state.c_col);
+          printf("\e[5 q");
+          next_mode = INSERT;
+          break;
+
+        case 'A':
+          state.c_col = eol;
+          gb_gap_goto(&state.gap_buff, state.c_row, state.c_col);
           printf("\e[5 q");
           next_mode = INSERT;
           break;
@@ -135,6 +150,21 @@ int main(int argc, char **argv) {
           break;
 
         case 'j':
+          if (state.c_row + 1 == vp.screen_rows + vp.first_row) {
+            display_scroll_down(&vp);
+            switch (state.mode) {
+            case INSERT:
+              display_content(&vp, &state.gap_buff, "INSERT");
+              break;
+            case NORMAL:
+              display_content(&vp, &state.gap_buff, "NORMAL");
+              break;
+            case COMMAND:
+              display_content(&vp, &state.gap_buff, "COMMAND");
+              break;
+            }
+          }
+
           if (state.c_row + 1 < last_line) {
             state.c_row++;
             eol = gb_get_eol(&state.gap_buff, state.c_row);
@@ -142,15 +172,21 @@ int main(int argc, char **argv) {
                 (eol == 0) ? 0 : (state.c_col >= eol ? eol - 1 : state.c_col);
           }
 
-          if (state.c_row == vp.screen_rows + vp.first_row) {
-            display_scroll_down(&vp);
-          }
-
           break;
 
         case 'k':
           if (state.c_row <= vp.first_row) {
             display_scroll_up(&vp);
+            switch (state.mode) {
+            case INSERT:
+              break;
+            case NORMAL:
+              display_content(&vp, &state.gap_buff, "NORMAL");
+              break;
+            case COMMAND:
+              display_content(&vp, &state.gap_buff, "COMMAND");
+              break;
+            }
           }
 
           if (state.c_row > vp.first_row) {
@@ -176,6 +212,7 @@ int main(int argc, char **argv) {
         break;
 
       case INSERT:
+        display_cursor(&vp, state.c_row, state.c_col);
         switch (c) {
 
         case 0x1b:
@@ -191,7 +228,7 @@ int main(int argc, char **argv) {
         case 0x08:
           if (gb_delete(&state.gap_buff) == '\n') {
             state.c_row--;
-            last_line = gb_get_last_line(&state.gap_buff);
+            last_line--;
           }
           eol = gb_get_eol(&state.gap_buff, state.c_row);
           state.c_col = state.c_col > 0 ? state.c_col - 1 : eol;
@@ -204,9 +241,26 @@ int main(int argc, char **argv) {
           last_line = gb_get_last_line(&state.gap_buff);
           break;
 
+        case '\t':
+          gb_insert(&state.gap_buff, ' ');
+          gb_insert(&state.gap_buff, ' ');
+          state.c_col += 2;
+          break;
+
         default:
           gb_insert(&state.gap_buff, c);
           state.c_col++;
+        }
+        switch (state.mode) {
+        case INSERT:
+          display_content(&vp, &state.gap_buff, "INSERT");
+          break;
+        case NORMAL:
+          display_content(&vp, &state.gap_buff, "NORMAL");
+          break;
+        case COMMAND:
+          display_content(&vp, &state.gap_buff, "COMMAND");
+          break;
         }
 
         break;
@@ -234,15 +288,16 @@ int main(int argc, char **argv) {
         break;
       }
 
+      display_cursor(&vp, state.c_row, state.c_col);
       state.mode = next_mode;
     }
   }
 
-  deinit_state(&state, &f_ctx);
+  deinit_state(&state, &f_ctx, &old);
   return 0;
 
 err_return:
-  deinit_state(&state, &f_ctx);
+  deinit_state(&state, &f_ctx, &old);
   perror("crow");
   return -1;
 }

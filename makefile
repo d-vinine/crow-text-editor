@@ -8,7 +8,7 @@ SRCS := $(wildcard $(SRC_DIR)/*.c)
 OBJS := $(SRCS:%=$(BUILD_DIR)/%.o)
 
 CC := gcc
-CFLAGS := -g -Wall -Wextra
+CFLAGS := -g -Wall -Wextra -Werror
 LDFLAGS := -lm
 
 $(BUILD_DIR)/$(TARGET): $(OBJS)

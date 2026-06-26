@@ -1,5 +1,5 @@
-#ifndef __GAP_BUFFER_H__
-#define __GAP_BUFFER_H__
+#ifndef GAP_BUFFER_H
+#define GAP_BUFFER_H
 
 #include <stdlib.h>
 
